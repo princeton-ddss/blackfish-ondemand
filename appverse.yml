@@ -8,8 +8,8 @@ description: >-
   cluster target (not submitted as a Slurm batch job to a compute node).
   Users pick a site-provisioned Blackfish version, an application home
   directory, and a session duration; sites configure the cluster, shared
-  cache, installations, modules, and optional duration limits without
-  editing application code.
+  cache, installations, modules, and optional duration limits through
+  standard sub-app form overrides, without editing application code.
 software: "Blackfish"
 app_type: "batch-connect-basic"
 implementation_tags:

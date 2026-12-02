@@ -8,18 +8,17 @@ require 'json'
 require 'yaml'
 require 'open3'
 require 'shellwords'
-require_relative '../lib/site_config'
+require_relative '../lib/launch_settings'
 
 class LauncherTest < Minitest::Test
   ROOT = Pathname.new(__dir__).parent
 
   def setup
-    @previous_site_env = ENV.delete('BLACKFISH_OOD_CONFIG')
     @directory = Pathname.new(Dir.mktmpdir('blackfish-launcher'))
     @app = @directory.join('app')
     @stage = @directory.join('session')
-    FileUtils.mkdir_p([@app, @stage, @app.join('lib'), @app.join('config')])
-    FileUtils.cp(ROOT.join('lib/site_config.rb'), @app.join('lib'))
+    FileUtils.mkdir_p([@app, @stage, @app.join('lib')])
+    FileUtils.cp(ROOT.join('lib/launch_settings.rb'), @app.join('lib'))
     FileUtils.cp(ROOT.join('template/launch_helpers.sh'), @stage)
     FileUtils.cp(ROOT.join('template/prepare_profile.py'), @stage)
     @executable = @directory.join('shared installation/blackfish')
@@ -45,25 +44,34 @@ class LauncherTest < Minitest::Test
     RUBY
     @executable.chmod(0755)
     @cache = @directory.join('shared cache')
-    @config = {'cluster' => 'example-cluster', 'cache_dir' => @cache.to_s, 'default' => '1.0.0a0', 'versions' => {
-      '1.0.0a0' => {'executable' => @executable.to_s, 'modules' => []}
-    }}
-    save_config
+    # Values a site sub-app override would submit through the form.
     @context = OpenStruct.new(cluster: 'example-cluster', bc_num_hours: '1', blackfish_version: '1.0.0a0',
-      home_dir: @directory.join('private home').to_s)
+      home_dir: @directory.join('private home').to_s, blackfish_executable: @executable.to_s,
+      blackfish_modules: '', cache_dir: @cache.to_s)
     FileUtils.mkdir_p(@cache)
     @environment = {'ARGUMENTS_FILE' => @stage.join('arguments.json').to_s,
       'START_FILE' => @stage.join('started').to_s, 'USER' => 'test-user'}
   end
 
   def teardown
-    ENV.delete('BLACKFISH_OOD_CONFIG')
-    ENV['BLACKFISH_OOD_CONFIG'] = @previous_site_env if @previous_site_env
     FileUtils.remove_entry(@directory)
   end
 
-  def save_config
-    @app.join('config/site.yml').write(@config.to_yaml)
+  # Open OnDemand merges sub-app files with ActiveSupport's Hash#deep_merge.
+  def deep_merge(base, override)
+    base.merge(override) do |_, old, new|
+      old.is_a?(Hash) && new.is_a?(Hash) ? deep_merge(old, new) : new
+    end
+  end
+
+  def form_with(override_path)
+    deep_merge(YAML.safe_load(render('form.yml.erb')), YAML.safe_load(ROOT.join(override_path).read))
+  end
+
+  # The submitted context: each listed field's (default) value.
+  def context_from(form)
+    values = form.fetch('form').to_h { |name| [name.to_sym, form.dig('attributes', name, 'value').to_s] }
+    OpenStruct.new(values.merge(cluster: form['cluster']))
   end
 
   def render(file)
@@ -121,66 +129,68 @@ class LauncherTest < Minitest::Test
     @stage.join('launch-status.txt').read.lines.select { |line| line.include?('] Failed:') }
   end
 
-  def test_repository_catalog_is_valid
-    config = BlackfishSiteConfig.validate(YAML.safe_load(ROOT.join('config/site.example.yml').read))
-    assert config.fetch('versions').key?(config.fetch('default'))
+  def test_example_overrides_resolve_to_valid_settings
+    %w[config/examples/princeton-della.yml config/examples/module-site.yml].each do |path|
+      form = form_with(path)
+      context = context_from(form)
+      refute_empty context.cluster.to_s, path
+      assert_includes form.dig('attributes', 'blackfish_version', 'options').map(&:last), context.blackfish_version, path
+      BlackfishLaunchSettings.resolve(context)
+    end
   end
 
-  def test_staged_scripts_use_one_snapshot_and_need_no_site_file_on_nodes
-    original_cache = @config.fetch('cache_dir')
-    before = render('template/before.sh.erb')
-    @config['cache_dir'] = @directory.join('changed cache').to_s
-    save_config
-    @app.join('config/site.yml').delete
-    ENV['BLACKFISH_OOD_CONFIG'] = '/unavailable/on/compute/nodes.yml'
-    script = render('template/script.sh.erb')
-    assert_includes script, Shellwords.escape(original_cache)
-    refute_includes script, Shellwords.escape(@config.fetch('cache_dir'))
-    @stage.join('before.sh').write(before)
-    @stage.join('script.sh').write(script)
-    output, error, status = run_shell(<<~'BASH', 'BLACKFISH_OOD_CONFIG' => '/unavailable/on/compute/nodes.yml')
-      find_port() { echo 8123; }
-      create_passwd() { printf '%032d' 0; }
-      export host=node.example.edu
-      source ./before.sh
-      bash ./script.sh
-    BASH
-    assert status.success?, "#{output}\n#{error}"
-    assert_equal original_cache, read_profiles.fetch('Default').fetch('cache_dir')
+  def test_della_override_resolves_executable_modules_and_cache
+    settings = BlackfishLaunchSettings.resolve(context_from(form_with('config/examples/princeton-della.yml')))
+    assert_equal '/scratch/gpfs/DDSS/.blackfish/envs/1.0.0/bin/blackfish', settings.fetch('executable')
+    assert_equal ['anaconda3/2024.6'], settings.fetch('modules')
+    assert_equal '/scratch/gpfs/DDSS/.blackfish', settings.fetch('cache_dir')
   end
 
-  def test_form_uses_configured_cluster_and_duration
-    @config['cluster'] = 'gpu-cluster'
-    @config['duration_hours'] = {'default' => 2, 'max' => 6}
-    save_config
+  def test_module_override_uses_generic_module_layout
+    settings = BlackfishLaunchSettings.resolve(context_from(form_with('config/examples/module-site.yml')))
+    assert_equal 'blackfish', settings.fetch('executable')
+    assert_equal ['blackfish/2.0.0'], settings.fetch('modules')
+  end
+
+  def test_generic_form_without_site_override_is_rejected_with_cache_hint
+    error = assert_raises(BlackfishLaunchSettings::Error) do
+      BlackfishLaunchSettings.resolve(context_from(YAML.safe_load(render('form.yml.erb'))))
+    end
+    assert_includes error.message, 'cache_dir'
+  end
+
+  def test_override_sets_cluster_and_duration_without_replacing_field_list
+    base = YAML.safe_load(render('form.yml.erb'))
+    refute base.key?('cluster')
+    form = form_with('config/examples/princeton-della.yml')
+    assert_equal 'della-vis2', form.fetch('cluster')
+    assert_equal base.fetch('form'), form.fetch('form')
+    assert_equal 8, form['attributes']['bc_num_hours']['max']
+    assert_equal true, form['attributes']['bc_num_hours']['required']
+    assert_equal 'Duration', form['attributes']['bc_num_hours']['label']
+  end
+
+  def test_site_fields_are_hidden_and_not_cached
     form = YAML.safe_load(render('form.yml.erb'))
-    assert_equal 'gpu-cluster', form.fetch('cluster')
-    assert_equal 2, form['attributes']['bc_num_hours']['value']
-    assert_equal 6, form['attributes']['bc_num_hours']['max']
-  end
-
-  def test_form_lists_configured_versions_and_home
-    @config['versions']['1.0.0'] = Marshal.load(Marshal.dump(@config['versions']['1.0.0a0']))
-    save_config
-    form = YAML.safe_load(render('form.yml.erb'))
-    assert_equal [['1.0.0a0', '1.0.0a0'], ['1.0.0', '1.0.0']], form['attributes']['blackfish_version']['options']
+    %w[blackfish_executable blackfish_modules cache_dir].each do |name|
+      assert_includes form['form'], name
+      assert_equal 'hidden_field', form['attributes'][name]['widget']
+      assert_equal false, form['attributes'][name]['cacheable']
+    end
     assert_equal File.join(Dir.home, '.blackfish'), form['attributes']['home_dir']['value']
-    assert_includes form['form'], 'home_dir'
-    refute_includes form['form'], 'cache_dir'
-    refute form['attributes'].key?('cache_dir')
+    assert_equal 'select', form['attributes']['blackfish_version']['widget']
   end
 
   def test_arguments_with_spaces_and_shell_metacharacters_are_literal
     @context.home_dir = @directory.join('home $(touch INJECTED); "quote"').to_s
-    @config['cache_dir'] = @directory.join("cache `touch INJECTED` 'quote' %value").to_s
-    FileUtils.mkdir_p(@config['cache_dir'])
-    save_config
+    @context.cache_dir = @directory.join("cache `touch INJECTED` 'quote' %value").to_s
+    FileUtils.mkdir_p(@context.cache_dir)
     output, error, status = launcher
     assert status.success?, "#{output}\n#{error}"
     arguments = JSON.parse(@stage.join('arguments.json').read)
     assert_equal @context.home_dir, arguments[arguments.index('--app-dir') + 1]
     assert_equal @context.home_dir, read_profiles.fetch('Default').fetch('home_dir')
-    assert_equal @config.fetch('cache_dir'), read_profiles.fetch('Default').fetch('cache_dir')
+    assert_equal @context.cache_dir, read_profiles.fetch('Default').fetch('cache_dir')
     assert_equal @context.home_dir, @stage.join('started').read
     refute @stage.join('INJECTED').exist?
     refute_includes output + error, '00000000000000000000000000000000'
@@ -217,17 +227,23 @@ class LauncherTest < Minitest::Test
   end
 
   def test_missing_shared_executable_fails_before_initialization
-    @config['versions']['1.0.0a0']['executable'] = '/nonexistent/blackfish'
-    save_config
+    @context.blackfish_executable = '/nonexistent/blackfish'
     _, _, status = launcher
     refute status.success?
     refute @stage.join('arguments.json').exist?
     assert_includes @stage.join('launch-status.txt').read, 'unavailable'
   end
 
-  def test_unavailable_version_is_rejected_during_rendering
+  def test_invalid_version_is_rejected_during_rendering
     @context.blackfish_version = '1.2.3; touch INJECTED'
-    assert_raises(RuntimeError) { render('template/before.sh.erb') }
+    assert_raises(BlackfishLaunchSettings::Error) { render('template/before.sh.erb') }
+  end
+
+  def test_version_placeholder_is_substituted_in_executable
+    @context.blackfish_executable = @executable.dirname.join('%{version}').to_s
+    FileUtils.ln_s(@executable, @executable.dirname.join('1.0.0a0'))
+    output, error, status = launcher
+    assert status.success?, "#{output}\n#{error}"
   end
 
   def test_relative_home_is_rejected
@@ -238,8 +254,7 @@ class LauncherTest < Minitest::Test
   end
 
   def test_nonexistent_cache_is_rejected
-    @config['cache_dir'] = @directory.join('missing cache').to_s
-    save_config
+    @context.cache_dir = @directory.join('missing cache').to_s
     _, _, status = launcher
     refute status.success?
     refute @stage.join('arguments.json').exist?
@@ -266,7 +281,7 @@ class LauncherTest < Minitest::Test
     assert_equal 'slurm', profiles.fetch('Default').fetch('schema')
     assert_equal 'localhost', profiles.fetch('Default').fetch('host')
     assert_equal 'test-user', profiles.fetch('Default').fetch('user')
-    assert_equal @config.fetch('cache_dir'), profiles.fetch('Default').fetch('cache_dir')
+    assert_equal @context.cache_dir, profiles.fetch('Default').fetch('cache_dir')
     assert_equal 0600, File.stat(File.join(@context.home_dir, 'profiles.cfg')).mode & 0777
   end
 
@@ -304,8 +319,7 @@ class LauncherTest < Minitest::Test
   def test_existing_ondemand_profile_is_not_rewritten_or_revalidated_against_admin_cache
     existing = "[ondemand]\nschema = slurm\nhost = localhost\nuser = test-user\nhome_dir = /different/home\ncache_dir = /different/cache\ndefault = true\n"
     write_profiles(existing)
-    @config['cache_dir'] = @directory.join('unavailable admin cache').to_s
-    save_config
+    @context.cache_dir = @directory.join('unavailable admin cache').to_s
     output, error, status = launcher
     assert status.success?, "#{output}\n#{error}"
     assert_equal existing, File.read(File.join(@context.home_dir, 'profiles.cfg'))
@@ -315,8 +329,7 @@ class LauncherTest < Minitest::Test
   def test_existing_custom_profile_skips_admin_cache_validation_and_adds_nothing
     existing = "[research]\nschema = local\nhome_dir = /custom\ncache_dir = /custom/cache\ndefault = true\n"
     write_profiles(existing)
-    @config['cache_dir'] = @directory.join('missing admin cache').to_s
-    save_config
+    @context.cache_dir = @directory.join('missing admin cache').to_s
     output, error, status = launcher
     assert status.success?, "#{output}\n#{error}"
     assert_equal existing, File.read(File.join(@context.home_dir, 'profiles.cfg'))
@@ -351,13 +364,12 @@ class LauncherTest < Minitest::Test
   end
 
   def test_wrapper_retains_specific_admin_cache_failure_once
-    @config['cache_dir'] = @directory.join('misspecified admin cache').to_s
-    save_config
+    @context.cache_dir = @directory.join('misspecified admin cache').to_s
     _, _, status = wrapped_launcher
     refute status.success?
     assert_equal 1, failure_messages.length
     assert_includes failure_messages.first, "Cannot create Default: the administrator's cache directory is missing or unreadable"
-    assert_includes failure_messages.first, @config.fetch('cache_dir')
+    assert_includes failure_messages.first, @context.cache_dir
     refute @stage.join('started').exist?
   end
 
@@ -404,15 +416,22 @@ class LauncherTest < Minitest::Test
     refute_includes @stage.join('launch-status.txt').read, 'Ready!'
   end
 
-  def test_relative_admin_cache_is_rejected_during_staging
-    @config['cache_dir'] = 'relative/cache'
-    save_config
-    assert_raises(BlackfishSiteConfig::Error) { prepare_scripts }
+  def test_relative_or_missing_admin_cache_is_rejected_during_staging
+    ['relative/cache', '', '  '].each do |cache|
+      @context.cache_dir = cache
+      assert_raises(BlackfishLaunchSettings::Error) { prepare_scripts }
+    end
+  end
+
+  def test_invalid_duration_is_rejected_during_staging
+    %w[0 -1 invalid].each do |hours|
+      @context.bc_num_hours = hours
+      assert_raises(BlackfishLaunchSettings::Error) { prepare_scripts }
+    end
   end
 
   def test_modules_are_loaded_before_executable_is_used
-    @config['versions']['1.0.0a0']['modules'] = ['blackfish/1.0.0a0']
-    save_config
+    @context.blackfish_modules = 'python/3.12  blackfish/%{version}'
     prepare_scripts
     output, error, status = run_shell(<<~'BASH')
       module() { printf '%s\n' "$*" >> modules.log; }
@@ -421,16 +440,18 @@ class LauncherTest < Minitest::Test
       source ./before.sh
     BASH
     assert status.success?, "#{output}\n#{error}"
-    assert_equal "purge\nload blackfish/1.0.0a0\n", @stage.join('modules.log').read
+    assert_equal "purge\nload python/3.12 blackfish/1.0.0a0\n", @stage.join('modules.log').read
   end
 
-  def test_invalid_catalog_entries_are_rejected
-    @config['versions']['1.0.0a0']['executable'] = 'blackfish'
-    save_config
-    assert_raises(BlackfishSiteConfig::Error) { BlackfishSiteConfig.load(@app) }
-    @config['versions']['1.0.0a0']['modules'] = ['--help']
-    save_config
-    assert_raises(BlackfishSiteConfig::Error) { BlackfishSiteConfig.load(@app) }
+  def test_invalid_installation_settings_are_rejected
+    [{blackfish_executable: 'blackfish', blackfish_modules: ''},
+     {blackfish_executable: 'relative/blackfish'},
+     {blackfish_executable: '-x'},
+     {blackfish_executable: ''},
+     {blackfish_modules: '--help'}].each do |values|
+      context = OpenStruct.new(@context.to_h.merge(values))
+      assert_raises(BlackfishLaunchSettings::Error, values.inspect) { BlackfishLaunchSettings.resolve(context) }
+    end
   end
 
   def test_after_hook_waits_for_http_readiness

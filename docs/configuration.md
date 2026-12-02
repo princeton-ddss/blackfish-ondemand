@@ -1,97 +1,100 @@
 # Site configuration
 
-Application code is shared. Deployment-specific values live in one YAML mapping.
-Examples are committed; active site configuration is managed separately.
+The app is generic: `form.yml.erb` contains no site-specific values. A site
+configures it the standard Open OnDemand way, with
+[sub-app](https://osc.github.io/ood-documentation/latest/how-tos/app-development/interactive/sub-apps.html)
+files that override the form. Nothing else in the app needs to change, so one
+shared checkout can serve several clusters.
 
-## File selection
+## Where override files go
 
-1. If `BLACKFISH_OOD_CONFIG` is set in the dashboard environment, use that absolute
-   path. An empty/relative path or an unreadable/invalid file is an error.
-2. Otherwise use `<app-root>/config/site.yml`, ignored by Git.
-3. If the chosen file is absent, stop with setup instructions. Examples are never
-   implicit fallbacks, and the old `installations.yml` is not read.
-
-For production, an administrator can select a file such as
-`/etc/ood/config/apps/blackfish-ondemand/site.yml`. Our loader reads this custom
-YAML explicitly; placing it there alone does not configure the application.
-Configure the variable in the dashboard environment and restart its web server.
-Keep production configuration under site-owned version control or configuration
-management. It can be public; separation is about ownership and upgrades.
-
-For dev deployments, copy a chosen example to `config/site.yml`. A dashboard-wide
-external override also affects dev apps, so use the appropriate dashboard/process
-configuration when testing a different site file. There are no merged override
-layers: one selected file is authoritative.
-
-## Schema
-
-```yaml
-cluster: example-cluster
-cache_dir: /shared/blackfish/cache
-default: "1.0.0"
-versions:
-  "1.0.0":
-    executable: /shared/blackfish/envs/1.0.0/bin/blackfish
-    modules: []
-duration_hours:
-  default: 1
-  max: 8
-```
-
-| Key | Meaning |
+| Deployment | Directory |
 | --- | --- |
-| `cluster` | Required existing Open OnDemand cluster ID; this app currently targets one cluster per configuration. |
-| `cache_dir` | Required absolute cache path for first-time profile creation. It is not used to rewrite existing profiles. |
-| `default` | Required exact version key present in `versions`. |
-| `versions` | Required nonempty mapping of exact versions to shared installations. It is an offered-version list, not filesystem discovery. |
-| `versions.<version>.executable` | Absolute executable path, or `blackfish` supplied by configured modules. |
-| `versions.<version>.modules` | Optional array of module names; defaults to empty. |
-| `duration_hours.default` | Optional positive integer; defaults to one hour. |
-| `duration_hours.max` | Optional integer at least the default; no app-level maximum when omitted. |
+| System app, e.g. `/var/www/ood/apps/sys/blackfish` | `/etc/ood/config/apps/blackfish/` |
+| Dev sandbox app | `<app checkout>/local/` (Git-ignored) |
 
-Unknown keys, malformed YAML, invalid types, invalid version/default relationships,
-and unsuitable executable/module definitions are rejected. This is data-only YAML,
-not ERB or arbitrary shell commands. Installation existence and its reported version
-are checked on the job node. Cache existence/access is checked only when creating
-an initial profile.
+The directory under `/etc/ood/config/apps/` must match the **deployed app
+directory name** (`blackfish` above), not the repository name. The dashboard
+reads that global directory only for system apps, when external app
+configuration is enabled and the directory exists. Otherwise it reads the
+app's own `local/` directory.
 
-For a module-based installation:
+Each `*.yml` (or `*.yml.erb`) file becomes one launchable sub-app, named after
+the file, for example `della-vis.yml`. When any sub-app file exists, the menu
+lists only the sub-apps, not the bare generic app. Use one file per cluster
+or node type.
+
+## How overrides combine
+
+The dashboard deep-merges each sub-app file over `form.yml.erb`:
+
+- Mappings such as `attributes:` merge key by key. Setting
+  `attributes.cache_dir.value` changes only that value, and the field keeps
+  its widget, label, and help text.
+- Arrays such as `form:` and `options:` are **replaced**. Don't set `form:`
+  unless you want to replace the whole field list. Do set
+  `blackfish_version.options` to the full list of versions you offer.
+
+## Settings
+
+| Key in the override file | Meaning | Generic default |
+| --- | --- | --- |
+| `cluster` | Required. Open OnDemand cluster ID: the login/visualization node target where the server runs. | none |
+| `title` | Optional menu title for the sub-app. | app name |
+| `attributes.bc_num_hours.value` / `.max` | Default and maximum session length in hours. The browser enforces `max`. | `1` / none |
+| `attributes.blackfish_version.options` | Versions offered, as `[label, version]` pairs. | `[["1.0.0", "1.0.0"]]` |
+| `attributes.blackfish_version.value` | Preselected version. | `"1.0.0"` |
+| `attributes.blackfish_executable.value` | Hidden field. An absolute path, or `blackfish` when the modules put it on `PATH`. `%{version}` is replaced with the selected version. | `blackfish` |
+| `attributes.blackfish_modules.value` | Hidden field. Space-separated modules to load. `%{version}` is substituted. Use `""` for none. | `blackfish/%{version}` |
+| `attributes.cache_dir.value` | Hidden field, required. Absolute shared cache path, used only when creating a user's first profile. | `""` (launch fails until set) |
+| `attributes.home_dir.value` | Default per-user app home. | `~/.blackfish` |
+
+The generic defaults suit a site that publishes `blackfish/<version>` modules.
+Such a site only needs to set `cluster`, the version list, and `cache_dir`.
+See [`config/examples/module-site.yml`](../config/examples/module-site.yml).
+For an executable in a per-version virtual environment, see
+[`config/examples/princeton-della.yml`](../config/examples/princeton-della.yml):
 
 ```yaml
-cluster: gpu-cluster
-cache_dir: /work/ai/cache
-default: "2.0.0"
-versions:
-  "2.0.0":
-    executable: blackfish
-    modules: ["python/3.12", "blackfish/2.0.0"]
+cluster: "della-vis2"
+attributes:
+  blackfish_version:
+    value: "1.0.0"
+    options:
+      - ["1.0.0", "1.0.0"]
+  blackfish_executable:
+    value: "/scratch/gpfs/DDSS/.blackfish/envs/%{version}/bin/blackfish"
+  blackfish_modules:
+    value: "anaconda3/2024.6"
+  cache_dir:
+    value: "/scratch/gpfs/DDSS/.blackfish"
 ```
 
-The module names and paths above are illustrative. Publish modulefiles through
-your site's normal module management; this app does not create them.
+The site fields are hidden and set to `cacheable: false`, so a user's cached
+form values never pin an old executable or cache path after you change them.
 
-## Staging and configuration changes
+## Validation
 
-The form reads the selected config on the dashboard. When staging a job, the app
-resolves and validates the current site config once for that session. Both shell
-templates share that snapshot, embedding the selected executable, modules, and
-cache directly. Compute nodes do not need the config file or its environment
-variable. Editing configuration later does not alter already-staged jobs.
+All values come from the submitted form. When a job is staged, the app checks
+that:
 
-A cached cluster choice that no longer matches the configured cluster is rejected
-with instructions to reload the form. An unavailable version is likewise rejected.
-Duration must be a positive integer within the configured maximum, checked during
-staging even if browser controls are bypassed. OnDemand/scheduler resource policy
-still applies independently. Restart the OnDemand web server if cached form
-configuration does not reflect site changes.
+- the version looks like a version string
+- the executable is absolute, or is `blackfish` with at least one module
+- module names don't start with `-`
+- `cache_dir` is set and absolute
+- the duration is a positive integer
 
-## What stays outside this file
+On the node, it checks that the executable exists and that
+`blackfish version` reports the selected version. Template values are
+shell-escaped.
 
-Cluster definitions, scheduler connections, accounts/queues, hostname routing,
-and proxy access belong in the existing OnDemand configuration. Use OnDemand's
-site overrides/sub-apps for form variants rather than copying the launcher.
-See [OnDemand sub-app configuration](https://osc.github.io/ood-documentation/latest/how-tos/app-development/interactive/sub-apps.html).
+Hidden fields and browser limits such as `max` can be changed by a determined
+user. This is not a privilege boundary, since the job runs as that user either
+way, but the app-level duration maximum and version list are advisory. Use
+scheduler or OnDemand policy for hard limits.
 
-Generic product behavior stays in shared code: profile creation only when none
-exist, the Default name, authentication, readiness handling, and the default app
-home. Add configuration options when a concrete site requirement needs them.
+## Configuration changes
+
+The dashboard reads override files when it renders the form. Already-staged
+jobs are unaffected. Use **Help > Restart Web Server** if a change doesn't
+show up.

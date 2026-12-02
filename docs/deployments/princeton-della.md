@@ -1,18 +1,21 @@
 # Princeton Della deployment example
 
-This is one public, deployment-specific example. Its paths and module names are
-not shared application defaults and are not loaded automatically.
+This is one public, deployment-specific example. Its paths and module names
+are not shared application defaults.
 
-The example config at `config/examples/princeton-della.yml` selects:
+[`config/examples/princeton-della.yml`](../../config/examples/princeton-della.yml)
+is a sub-app override that selects:
 
-- Open OnDemand cluster `della-vis2`.
-- Shared cache `/scratch/gpfs/DDSS/.blackfish`.
-- Blackfish 1.0.0 at `/scratch/gpfs/DDSS/.blackfish/envs/1.0.0/bin/blackfish`.
-- Runtime module `anaconda3/2024.6`.
+- Open OnDemand cluster `della-vis2`
+- shared cache `/scratch/gpfs/DDSS/.blackfish`
+- Blackfish 1.0.0 at `/scratch/gpfs/DDSS/.blackfish/envs/1.0.0/bin/blackfish`
+  (via `envs/%{version}/bin/blackfish`)
+- runtime module `anaconda3/2024.6`
+- a duration maximum of 8 hours
 
-Verify the paths, permissions, available modules, and supported Python version
-on the target nodes before deploying. Provision images in the shared cache using
-the Blackfish administration workflow.
+Verify the paths, permissions, available modules, and supported Python
+version on the target nodes before deploying. Provision images in the shared
+cache using the Blackfish administration workflow.
 
 ## Shared installation
 
@@ -28,43 +31,43 @@ python -m venv "$install_dir"
 PYTHONNOUSERSITE=1 "$install_dir/bin/blackfish" version
 ```
 
-Ordinary app users need read and execute access to the installation and all parent
-directories. Only installation administrators should have write access. Keep the
-example's runtime module list until a site-managed Blackfish module is available;
-then update the site config to name that module and its `blackfish` executable.
+Ordinary app users need read and execute access to the installation and all
+parent directories. Only installation administrators should have write
+access. To offer a new version, install it alongside under `envs/<version>`
+and add it to `blackfish_version.options` in the override.
 
-## Dev configuration and migration
+## Production
 
-After updating a dev app checkout to this configuration layout:
+The generic app is deployed once, for example as
+`/var/www/ood/apps/sys/blackfish`. The Della settings live in
+`/etc/ood/config/apps/blackfish/della-vis.yml`, a copy of the example adjusted
+as needed and kept under site configuration management. Add one file per
+cluster or node type. Updating the app checkout never touches these files.
+
+## Dev sandbox
 
 ```bash
 cd "$HOME/ondemand/dev/blackfish-ondemand"
-cp config/examples/princeton-della.yml config/site.yml
+mkdir -p local
+cp config/examples/princeton-della.yml local/della-vis.yml
 ```
 
-Review and adjust the copied file. It is ignored by Git. The former root
-`installations.yml` is removed; old settings must be migrated explicitly rather
-than silently continuing to select this institution's deployment.
+`local/` is Git-ignored. Use **Help > Restart Web Server** and reopen the form
+after changing it. Launch with a fresh app home, then with an existing one, to
+check that the initial `Default` profile is created and that existing profiles
+and defaults are preserved.
 
-Use **Help > Restart Web Server** and reopen the form after changing configuration.
-Launch with a temporary fresh app home, then with an existing home, to check
-initial Default creation and preservation of existing profiles/defaults. No
-existing `~/.blackfish-ondemand` data is moved or renamed.
+## Migrating from 0.4/0.5 (`config/site.yml`)
 
-For production, maintain the actual config separately (for example in a Princeton
-configuration repository) and select its absolute deployed path with
-`BLACKFISH_OOD_CONFIG` in the dashboard environment. Pin the shared app revision
-independently of site configuration. Updating application code should not require
-editing tracked templates or overwriting site settings.
+| `site.yml` | Override file |
+| --- | --- |
+| `cluster` | `cluster` |
+| `cache_dir` | `attributes.cache_dir.value` |
+| `default` | `attributes.blackfish_version.value` |
+| `versions` keys | `attributes.blackfish_version.options` |
+| `versions.<v>.executable` | `attributes.blackfish_executable.value`, using `%{version}` for the varying part |
+| `versions.<v>.modules` | `attributes.blackfish_modules.value`, space-separated |
+| `duration_hours.default` / `max` | `attributes.bc_num_hours.value` / `max` |
 
-## Validation history and remaining checks
-
-The previous app revision was tested in Della dev: startup, proxy browser access,
-form-cache refresh, and deliberate cache/profile failures were observed. Listening
-on all IPv4 interfaces fixed the earlier proxy connectivity failure.
-
-This configuration refactor still needs a Della dev retest. Confirm the copied
-site config is selected, the expected module/executable/cache are used, the form
-shows the correct cluster/version choices, startup and authentication work, and
-both fresh/existing homes behave correctly. Local tests do not establish site
-routing, Slurm submission, modulefile correctness, or shared cache permissions.
+`config/site.yml` and `BLACKFISH_OOD_CONFIG` are no longer read. Remove them
+after migrating.
