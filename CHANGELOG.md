@@ -4,6 +4,21 @@ All notable changes to this app are documented here. Versions follow
 [Semantic Versioning](https://semver.org/) and match the Git tags in this
 repository.
 
+## [0.6.0] - Unreleased
+
+### Changed
+
+- **Breaking:** Site configuration now uses standard Open OnDemand sub-app
+  overrides of `form.yml.erb` (for example
+  `/etc/ood/config/apps/blackfish/<cluster>.yml`) instead of
+  `config/site.yml`, so one generic system app can serve several clusters.
+  The cluster, versions, executable, modules, cache directory, and duration
+  limits are now form attributes; executable, modules, and cache are hidden,
+  non-cached fields. `config/site.yml` and `BLACKFISH_OOD_CONFIG` are no
+  longer read; see `docs/deployments/princeton-della.md` for migration.
+- The duration maximum and version list are now enforced by the form, not
+  re-checked against a trusted file when staging.
+
 ## [0.5.0] - 2026-11-18
 
 ### Added

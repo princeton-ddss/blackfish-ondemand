@@ -1,0 +1,14 @@
+# Example sub-app override for a site that publishes Blackfish as modules
+# named blackfish/<version>, which put `blackfish` on PATH. The generic form
+# already defaults to that layout, so only the cluster, versions, and cache
+# need to be set. Names and paths are illustrative.
+---
+cluster: "gpu-cluster"
+attributes:
+  blackfish_version:
+    value: "2.0.0"
+    options:
+      - ["2.0.0", "2.0.0"]
+      - ["1.0.0", "1.0.0"]
+  cache_dir:
+    value: "/work/ai/blackfish/cache"

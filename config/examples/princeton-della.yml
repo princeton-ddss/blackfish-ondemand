@@ -1,13 +1,28 @@
+# Example Open OnDemand sub-app override for Princeton Della.
+#
+# Production (system app in /var/www/ood/apps/sys/blackfish):
+#   /etc/ood/config/apps/blackfish/della-vis.yml
+# Dev sandbox app:
+#   <app checkout>/local/della-vis.yml   (Git-ignored)
+#
+# Open OnDemand deep-merges this over form.yml.erb. Only set what differs from
+# the generic form; do not set `form:` (arrays replace, they do not merge).
 ---
-# Example deployment: Princeton Della. Copy explicitly to config/site.yml.
+# Menu label; give each sub-app (cluster or node type) a distinct title.
+title: "Blackfish (Della Vis)"
 cluster: "della-vis2"
-cache_dir: "/scratch/gpfs/DDSS/.blackfish"
-default: "1.0.0"
-versions:
-  "1.0.0":
-    executable: "/scratch/gpfs/DDSS/.blackfish/envs/1.0.0/bin/blackfish"
-    modules: ["anaconda3/2024.6"]
-# To use a module instead, replace an entry with:
-#   "1.0.0":
-#     executable: "blackfish"
-#     modules: ["blackfish/1.0.0"]
+attributes:
+  bc_num_hours:
+    value: 1
+    max: 8
+  blackfish_version:
+    value: "1.0.0"
+    options:
+      - ["1.0.0", "1.0.0"]
+  blackfish_executable:
+    value: "/scratch/gpfs/DDSS/.blackfish/envs/%{version}/bin/blackfish"
+  # Overrides the generic "blackfish/%{version}"; use "" for no modules.
+  blackfish_modules:
+    value: "anaconda3/2024.6"
+  cache_dir:
+    value: "/scratch/gpfs/DDSS/.blackfish"

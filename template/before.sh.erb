@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 <%
 require 'shellwords'
-require session.app.root.join('lib/site_config').to_s
-site = BlackfishSiteConfig.for_session(session, context)
-version = context.blackfish_version.to_s
-installation = site.fetch('versions').fetch(version) do
-  raise "Blackfish version #{version.inspect} is unavailable. Relaunch and select a listed version."
-end
+require session.app.root.join('lib/launch_settings').to_s
+settings = BlackfishLaunchSettings.resolve(context)
+version = settings.fetch('version')
+modules = settings.fetch('modules')
 %>
 
 # Do not trace credentials, even if tracing was enabled by the login environment.
@@ -20,7 +18,7 @@ export PYTHONNOUSERSITE=1
 export PYTHONUNBUFFERED=1
 unset PYTHONPATH PYTHONHOME
 
-<% unless installation.fetch('modules', []).empty? %>
+<% unless modules.empty? %>
 if ! type module >/dev/null 2>&1; then
   if [[ -r /etc/profile.d/modules.sh ]]; then
     source /etc/profile.d/modules.sh || launch_fail "Could not initialize environment modules"
@@ -29,11 +27,11 @@ if ! type module >/dev/null 2>&1; then
   fi
 fi
 module purge || launch_fail "Could not reset environment modules"
-module load <%= installation.fetch('modules').map { |name| Shellwords.escape(name) }.join(' ') %> || launch_fail "Could not load Blackfish modules"
+module load <%= modules.map { |name| Shellwords.escape(name) }.join(' ') %> || launch_fail "Could not load Blackfish modules"
 [[ $(type -t module) != function ]] || export -f module
 <% end %>
 
-export BLACKFISH_EXECUTABLE=<%= Shellwords.escape(installation.fetch('executable')) %>
+export BLACKFISH_EXECUTABLE=<%= Shellwords.escape(settings.fetch('executable')) %>
 export BLACKFISH_SELECTED_VERSION=<%= Shellwords.escape(version) %>
 BLACKFISH_EXECUTABLE=$(command -v "$BLACKFISH_EXECUTABLE") || launch_fail "The selected shared installation is unavailable; contact the app administrator"
 [[ -x "$BLACKFISH_EXECUTABLE" ]] || launch_fail "The selected Blackfish executable cannot be run"

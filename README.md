@@ -15,8 +15,8 @@ login/visualization node rather than a compute node.
 
 Users choose a site-provisioned Blackfish version, an application home
 directory, and a session duration. Sites configure their cluster, shared
-cache, installations, modules, and optional duration limits without editing
-application code.
+cache, installations, modules, and optional duration limits with standard
+Open OnDemand sub-app overrides, without editing application code.
 
 - Upstream project: [Blackfish](https://github.com/princeton-ddss/blackfish)
   ([Admin Guide](https://princeton-ddss.github.io/blackfish/latest/admin/architecture/))
@@ -57,11 +57,11 @@ application code.
 
 ```bash
 cd /var/www/ood/apps/sys
-git clone https://github.com/princeton-ddss/blackfish-ondemand.git
-cd blackfish-ondemand
+git clone https://github.com/princeton-ddss/blackfish-ondemand.git blackfish
+cd blackfish
 
 # Pin to a release (recommended)
-git checkout v0.4.0
+git checkout v0.6.0
 ```
 
 ### 2. Provision shared Blackfish installations
@@ -92,21 +92,21 @@ etc.); see the upstream
 
 ### 3. Configure for your site
 
-Create an explicit site configuration:
+The app itself is generic. Configure it for a cluster with an Open OnDemand
+sub-app override file. Don't edit the app's files. For a system app deployed
+as `/var/www/ood/apps/sys/blackfish`:
 
 ```bash
-cp config/site.example.yml config/site.yml
+mkdir -p /etc/ood/config/apps/blackfish
+cp config/examples/princeton-della.yml /etc/ood/config/apps/blackfish/my-cluster.yml
+# edit cluster, versions, executable, modules, and cache_dir
 ```
 
-Edit `config/site.yml` for your institution (this file is Git-ignored). The
-example contains placeholder paths and is never loaded automatically.
-Alternatively, set `BLACKFISH_OOD_CONFIG` in the dashboard's environment to an
-absolute YAML path, such as
-`/etc/ood/config/apps/blackfish-ondemand/site.yml`. An explicitly selected
-file takes precedence over an auto-discovered `config/site.yml`.
+Each file in that directory becomes a launchable sub-app. Add one per cluster
+or node type. For a dev sandbox app, put the file in `<app>/local/` instead (Git-ignored).
 
-Use **Help > Restart Web Server** after site configuration or form changes if
-values remain stale (OnDemand may cache form configuration).
+Use **Help > Restart Web Server** after changing overrides if values remain
+stale (OnDemand may cache form configuration).
 
 See [Configuration](#configuration) below, [docs/configuration.md](docs/configuration.md),
 and the [Princeton Della](docs/deployments/princeton-della.md) example
@@ -114,39 +114,31 @@ deployment for details.
 
 ## Configuration
 
-Unlike many Batch Connect apps, site-specific values are not edited directly
-into `form.yml.erb` or `manifest.yml`. They live in one YAML file,
-`config/site.yml` (or the path named by `BLACKFISH_OOD_CONFIG`), so
-application code stays shared and unmodified across sites.
+Override files are deep-merged over `form.yml.erb`, so they only set what
+differs from the generic form. Leave `form:` alone, because arrays are
+replaced, not merged.
 
 | Key | Description | Default |
 | --- | --- | --- |
-| `cluster` | Required Open OnDemand cluster ID already configured in OnDemand; this app targets one cluster per configuration. | none |
-| `cache_dir` | Required absolute shared cache path, used for first-time profile creation. | none |
-| `default` | Required version key, must be present in `versions`. | none |
-| `versions.<version>.executable` | Absolute executable path, or `blackfish` when supplied by `modules`. | none |
-| `versions.<version>.modules` | Optional list of module names to load before running. | `[]` |
-| `duration_hours.default` | Optional positive integer default session length, in hours. | `1` |
-| `duration_hours.max` | Optional integer maximum session length, in hours; omit for no app-level limit. | none |
+| `cluster` | Required Open OnDemand cluster ID (the login/visualization node target). | none |
+| `attributes.blackfish_version.options` / `.value` | Versions offered, as `[label, version]` pairs, and the preselected one. | `1.0.0` |
+| `attributes.blackfish_executable.value` | Hidden. Absolute path, or `blackfish` when provided by modules; `%{version}` is substituted. | `blackfish` |
+| `attributes.blackfish_modules.value` | Hidden. Space-separated modules to load; `%{version}` is substituted. | `blackfish/%{version}` |
+| `attributes.cache_dir.value` | Hidden, required. Absolute shared cache path, used for first-time profile creation. | none |
+| `attributes.bc_num_hours.value` / `.max` | Default and maximum session length, in hours (browser-enforced maximum). | `1` / none |
 
-See [docs/configuration.md](docs/configuration.md) for the full schema,
-file-selection order, and staging behavior.
+See [docs/configuration.md](docs/configuration.md) for override locations,
+merge behavior, and validation.
 
 ## Known Limitations
 
-- Each site must provision its own shared installations and `config/site.yml`;
-  the committed examples are not active deployments.
+- The duration maximum and version list are enforced by the form only; use
+  scheduler or OnDemand policy for hard limits.
 - See the [FAQs](#faqs) below for home-directory reuse across versions and
   running multiple simultaneous instances.
 - The launcher creates a `Default` Slurm profile only when no profiles exist;
   existing profiles, including earlier `ondemand` entries, are preserved
   as-is and not renamed or added to.
-- Launch feedback uses the standard Open OnDemand info/completed templates
-  and updates on refresh; it is not a continuously streamed log.
-- Local tests use fake executables and do not establish site-specific
-  properties such as Slurm submission, hostname/proxy routing, or shared
-  cache permissions; see [REVIEW.md](REVIEW.md) for the full validation
-  checklist.
 
 ## Development
 
@@ -159,9 +151,9 @@ ruby test/run.rb
 ```
 
 Tests use temporary, neutral deployments and fake executables. They need
-Ruby, Minitest, Bash, and Python 3; no `site.yml`, cluster, shared
-installation, or network access is required. They cover configuration
-selection and validation, staging snapshots, both executable/module forms,
+Ruby, Minitest, Bash, and Python 3; no cluster, shared
+installation, or network access is required. They cover merging the example
+overrides over the form, settings validation, staging snapshots, both executable/module forms,
 profile preservation, failure handling, readiness, and escaped timestamped
 feedback.
 
@@ -181,7 +173,7 @@ instance. Instances sharing a home also share database state and an
 authentication-token file, which can cause conflicting initialization and CLI
 authentication problems.
 
-**I modified the site/form configuration, but I don't see any changes.**
+**I modified an override file, but I don't see any changes.**
 
 OnDemand may cache form configuration: use **Help > Restart Web Server**
-after site configuration or form changes if values remain stale.
+after override or form changes if values remain stale.

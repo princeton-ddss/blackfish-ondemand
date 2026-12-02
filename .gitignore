@@ -1,6 +1,6 @@
 .venv/
 src/
 
-# Active dev deployment configuration; examples remain tracked.
-/config/site.yml
+# Dev sandbox sub-app overrides (copied from config/examples/).
+/local/
 __pycache__/
